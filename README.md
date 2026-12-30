@@ -22,12 +22,26 @@ Finished: notify done a3f9c1 · later: notify snooze a3f9c1 --in 1h · not neede
 - **Sessions in** [bb](https://getbb.app), herdr and tmux (through [agent-sessions](https://github.com/superbereza/agent-sessions)),
   and remote agents over [A2A](https://a2a-protocol.org) 1.x.
 
+## How it works
+
+```mermaid
+flowchart LR
+  agent["Agent session"] -- "notify add / done / snooze" --> cli["notify command"]
+  cli --> db[("SQLite<br/>promises, quiet windows,<br/>keys already seen")]
+  scripts["Your scripts<br/>what is due now?"] -- "JSON lines" --> svc
+  db <--> svc["Service, no LLM<br/>looks once a second:<br/>due? quiet? repeat?"]
+  svc -- "message, retried for a day" --> out["bb · herdr · tmux · A2A"]
+  out -- "wakes" --> agent
+```
+
 ## Install
 
 ```text
 /plugin marketplace add superbereza/agent-notification-manager
 /plugin install agent-notification-manager@agent-notification-manager
 ```
+
+Cursor, Codex and Gemini read their own manifests from this repo; OpenCode: [.opencode/INSTALL.md](.opencode/INSTALL.md).
 
 Then set up the service, once per machine. Give **your** timezone: a server often runs in another one.
 
