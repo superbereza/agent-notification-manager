@@ -1,0 +1,19 @@
+{
+  "name": "agent-notification-manager",
+  "version": "0.1.0",
+  "description": "Wakes a coding-agent session when something is due: promises with reminders, quiet windows and your own source scripts. A small local service without an LLM; CLI + skill.",
+  "author": {
+    "name": "superbereza"
+  },
+  "homepage": "https://github.com/superbereza/agent-notification-manager",
+  "repository": "https://github.com/superbereza/agent-notification-manager",
+  "keywords": [
+    "reminders",
+    "agents",
+    "notifications",
+    "a2a",
+    "cli",
+    "skills"
+  ],
+  "skills": "./skills/"
+}
