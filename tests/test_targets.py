@@ -47,6 +47,15 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.log.read_text(),
                          'bb thread tell thr_1 --mode steer-if-supported --message-file -\nhi "x" $(id)\nline')
 
+    def test_old_bb_without_the_gentle_mode(self):
+        (self.d / "bb").write_text("""#!/bin/sh
+echo "bb $*" >> "$LOG"
+case "$*" in *steer-if-supported*) echo "Error: Invalid message mode 'steer-if-supported'. Expected 'queue', 'steer', or 'auto'." >&2; exit 1;; esac
+cat >> "$LOG"
+""")
+        self.assertEqual(self.send("bb:thr_1", "hi"), "")
+        self.assertTrue(self.log.read_text().endswith("bb thread tell thr_1 --mode auto --message-file -\nhi"))
+
     def test_failure_is_reported(self):
         os.environ["FAIL"] = "thread not found"
         self.assertIn("thread not found", self.send("bb:thr_1"))

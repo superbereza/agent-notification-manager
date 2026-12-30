@@ -1,6 +1,6 @@
 {
   "name": "agent-notification-manager",
   "description": "Wakes a coding-agent session when something is due: promises with reminders, quiet windows and your own source scripts. A small local service without an LLM; CLI + skill.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "contextFileName": "AGENTS.md"
 }

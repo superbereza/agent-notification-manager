@@ -63,7 +63,11 @@ def deliver(to, text, message_id, cfg):
     """→ '' when delivered, else the error."""
     how, name = to.split(":", 1)
     if how == "bb":
-        return _run(["bb", "thread", "tell", name, "--mode", "steer-if-supported", "--message-file", "-"], text)[1]
+        for mode in ("steer-if-supported", "auto"):     # the first doesn't interrupt running work; bb before 0.52 lacks it
+            err = _run(["bb", "thread", "tell", name, "--mode", mode, "--message-file", "-"], text)[1]
+            if "Invalid message mode" not in err:
+                break
+        return err
     if how == "a2a":
         return a2a.send(cfg.a2a[name], text, message_id) if name in cfg.a2a else problem(to, cfg)
     # herdr: only an agent herdr knows by name — text for any other pane would be typed blindly

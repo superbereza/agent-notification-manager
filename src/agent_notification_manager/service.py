@@ -32,7 +32,10 @@ def unit_path():
 
 def service_env():
     """A service gets almost no PATH, and the delivery tools live in the user's own folders."""
-    dirs = []
+    # bb updates itself in its own folder and keeps this launcher pointed at the current version;
+    # a `bb` elsewhere on PATH may be much older than the running app
+    launcher = pathlib.Path(os.environ.get("BB_DATA_DIR") or pathlib.Path.home() / ".bb") / "bin"
+    dirs = [str(launcher)] if (launcher / "bb").exists() else []
     for tool in TOOLS:
         found = [d for d in os.environ.get("PATH", "").split(":") if d.startswith("/") and shutil.which(tool, path=d)]
         # a folder with a version in its name disappears with the next update; take it only if there is no other

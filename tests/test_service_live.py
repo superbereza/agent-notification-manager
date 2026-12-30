@@ -241,6 +241,15 @@ class Install(unittest.TestCase):
         self.assertIn(str(dirs[2]), path)       # the only one there is
 
 
+    def test_bb_own_launcher_comes_first(self):
+        for x in (".bb/bin", "npm/bin"):
+            (self.d / x).mkdir(parents=True)
+            (self.d / x / "bb").write_text("#!/bin/sh\n"), (self.d / x / "bb").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.d}/npm/bin"}):
+            os.environ.pop("BB_DATA_DIR", None)
+            self.assertEqual(service.service_env()["PATH"].split(":")[0], f"{self.d}/.bb/bin")
+
+
 class Units(unittest.TestCase):
     def test_systemd_escaping(self):
         with mock.patch.dict(os.environ, {"NOTIFY_STATE_DIR": '/a b/50%/"x"'}):
