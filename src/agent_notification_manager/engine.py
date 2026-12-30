@@ -1,10 +1,11 @@
 """The rules: what is due, what waits, what happens after a delivery. No clocks, threads or processes here."""
 from dataclasses import dataclass
 
-from .timeparse import in_hours, local, span
+from .timeparse import clean, in_hours, local, span
 
 BACKOFF = (60, 120, 300, 600, 1800)     # then every 30 minutes
-GIVE_UP = 86400
+GIVE_UP, GIVE_UP_TRIES = 86400, 50      # a day of real attempts: a sleeping laptop doesn't use them up
+MAX_ITEMS, MAX_CHARS = 20, 20_000       # of one message; the rest follows in the next one
 LATE = 120
 
 
@@ -44,7 +45,20 @@ class Engine:
         for r in rows:
             if r["target"] not in busy and not self._held(r, now, quiet):
                 groups.setdefault(r["target"], []).append(r)
-        return [Batch(t, items, self.render(items, now)) for t, items in groups.items()]
+        return [Batch(t, items, self.render(items, now)) for t, items in ((t, self._fit(t, g)) for t, g in groups.items())]
+
+    @staticmethod
+    def _fit(target, items):
+        """What goes into one message: the agent's own promises first, then events."""
+        items = sorted(items, key=lambda r: bool(r["sub"]))
+        # one by one to a remote agent: a retry must be the same message, or it can't drop the duplicate
+        n, size = 0, 0
+        for r in items[:1 if target.startswith("a2a:") else MAX_ITEMS]:
+            size += len(r["text"])
+            if n and size > MAX_CHARS:
+                break
+            n += 1
+        return items[:n]
 
     def render(self, items, now):
         tz = self.cfg.timezone
@@ -78,9 +92,9 @@ class Engine:
                     new = dict(state="awaiting", wakes=r["wakes"] + 1, next_at=now + self.cfg.repeat_every)
                 else:
                     since = r["failing_since"] or now
-                    new = dict(fails=r["fails"] + 1, failing_since=since, last_error=error[:500],
+                    new = dict(fails=r["fails"] + 1, failing_since=since, last_error=clean(error)[:500],
                                next_at=now + BACKOFF[min(r["fails"], len(BACKOFF) - 1)])
-                    if now - since >= GIVE_UP:
+                    if now - since >= GIVE_UP and new["fails"] >= GIVE_UP_TRIES:
                         new["state"] = "undelivered"
                 if ok:
                     new |= dict(fails=0, failing_since=None, last_error="")

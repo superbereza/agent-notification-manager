@@ -4,6 +4,7 @@ import os
 import re
 
 from . import a2a, proc
+from .timeparse import clean
 
 TIMEOUT = 60
 TMUX_AGENTS = ("cc—", "cx—")            # agent-sessions' prefixes for Claude Code and Codex: the screens it can check
@@ -19,7 +20,7 @@ def _run(argv, text="", timeout=TIMEOUT):
     if code is None:
         return "", f"{argv[0]} did not finish in {timeout}s"
     if code:
-        return out, (err.strip() or out.strip() or f"exit code {code}")[-400:]
+        return out, clean(err.strip() or out.strip() or f"exit code {code}")[-400:]
     return out, ""
 
 

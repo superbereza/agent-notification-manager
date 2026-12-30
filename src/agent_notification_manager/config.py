@@ -115,9 +115,15 @@ def load_config(base=None):
         if not isinstance(a, dict):
             raise ConfigError(f"{w2}: must be a table")
         _only(a, ("url", "token_file", "context"), w2)
-        u = urlsplit(_typed(a, "url", str, "", w2))
+        try:
+            u = urlsplit(_typed(a, "url", str, "", w2))
+            u.port
+        except ValueError as e:
+            raise ConfigError(f"{w2}: bad url: {e}") from None
         if not u.hostname or not (u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))):
             raise ConfigError(f"{w2}: url must be https:// (http only for localhost)")
+        if u.path not in ("", "/") and not u.path.endswith(".json"):
+            raise ConfigError(f"{w2}: url must be the host (https://agent.example.com) or the full address of its card (….json)")
         c.a2a[name] = A2A(a["url"], _typed(a, "token_file", str, "", w2), _typed(a, "context", str, "", w2))
     return c
 
@@ -155,6 +161,6 @@ def load_subs(base, cfg):
     for path in sorted(((base or config_dir()) / "subs").glob("*.toml")):
         try:
             subs[path.stem] = _sub(path, cfg)
-        except ConfigError as e:
+        except Exception as e:          # whatever is wrong with one file, the others work
             errors[path.stem] = str(e)
     return subs, errors

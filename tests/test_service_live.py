@@ -1,9 +1,11 @@
 """The real process and the real command, with a fake `bb`."""
 import json
+import logging
 import os
 import pathlib
 import plistlib
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,8 @@ import unittest
 from unittest import mock
 
 from helpers import ROOT
-from agent_notification_manager import service
+from agent_notification_manager import daemon, service
+from agent_notification_manager.config import Sub
 
 BB = """#!/bin/sh
 [ "$2" = show ] && exit 0
@@ -127,6 +130,27 @@ class Live(unittest.TestCase):
         self.wait(lambda: '"x"' in self.log.read_text(), 15)
         self.assertIn("config.toml", self.notify("list", ok=False))
 
+    def test_bad_characters_from_a_script_do_not_stop_the_service(self):
+        (self.d / "due.py").write_text(r"""print('{"key": "k", "text": "half \\ud83d"}')""")
+        (self.d / "cfg/subs/ci.toml").write_text(
+            f'to = "bb:thr_s"\n[source]\ncommand = [{json.dumps(sys.executable)}, "{self.d}/due.py"]\n')
+        self.start()
+        self.wait(lambda: "half" in self.log.read_text())
+        self.notify("add", "--in", "1s", "still alive")
+        self.wait(lambda: "still alive" in self.log.read_text())
+
+    def test_start_with_a_broken_config_uses_the_last_good_one(self):
+        (self.d / "cfg/config.toml").write_text('timezone="Asia/Tokyo"\n')
+        self.notify("add", "--in", "3s", "x")
+        self.start()
+        self.stop()
+        (self.d / "cfg/config.toml").write_text('timezone="Mars"\n')
+        self.p = subprocess.Popen([ROOT / "bin/notify", "service", "run"], env=self.env, stderr=subprocess.PIPE, text=True)
+        self.wait(lambda: '"x"' in self.log.read_text())
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.assertIn(f"[notify {datetime.now(ZoneInfo('Asia/Tokyo')):%H:}", self.log.read_text())
+
     def test_usage_errors(self):
         for args, word in ((("add", "--at", "2020-01-01T10:00", "x"), "past"), (("add", "--in", "5m", " "), "empty"),
                            (("add", "--in", "5m", "--to", "mail:x", "x"), "bad address"),
@@ -139,6 +163,82 @@ class Live(unittest.TestCase):
         self.assertIn("2090-01-02 07:00", out)
         self.assertIn("quiet", self.notify("list"))
         self.assertIn("cancelled", self.notify("cancel", out.split(":")[0]))
+
+
+class Internals(unittest.TestCase):
+    """Service object without its loop."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.dict(os.environ, {"NOTIFY_CONFIG_DIR": d.name + "/c", "NOTIFY_STATE_DIR": d.name + "/s"})
+        p.start(), self.addCleanup(p.stop)
+        logging.disable(logging.CRITICAL), self.addCleanup(logging.disable, logging.NOTSET)
+        self.s = daemon.Service()
+        self.addCleanup(self.s.store.close)
+
+    def test_failed_start_leaves_nothing_marked_busy(self):
+        sub = Sub(name="a", to="bb:x", command=["true"], timezone="UTC")
+        with mock.patch.object(daemon.sources, "source_started", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.s.run_source(sub, 1)
+        self.assertEqual(self.s.running, set())
+        self.s.store.add("bb:x", "t", 1, now=1)
+        [batch] = self.s.engine.due(2, set())
+        with mock.patch("threading.Thread.start", side_effect=RuntimeError("no threads")):
+            for do in (lambda: self.s.deliver(batch), lambda: self.s.run_source(sub, 1)):
+                with self.assertRaises(RuntimeError):
+                    do()
+        self.assertEqual((self.s.busy, self.s.running), (set(), set()))
+
+    def test_result_that_cannot_be_saved(self):
+        calls = []
+        def locked_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("locked")
+        def broken():
+            raise UnicodeEncodeError("utf-8", "x", 0, 1, "bad")
+        self.s.done.put(broken), self.s.done.put(locked_once)
+        for _ in range(4):
+            self.s.collect()
+        self.assertEqual((len(calls), self.s.pending), (2, []))
+
+
+class Install(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = pathlib.Path(d.name)
+        p = mock.patch.dict(os.environ, {"HOME": d.name, "NOTIFY_SHARE_DIR": d.name + "/share"})
+        p.start(), self.addCleanup(p.stop)
+
+    def test_only_own_folders_are_removed(self):
+        (self.d / "share/other/data").mkdir(parents=True), (self.d / "share/1.0.0").mkdir()
+        (self.d / "share/0.0.1/src/agent_notification_manager").mkdir(parents=True)
+        service._switch(service._stage())
+        self.assertFalse((self.d / "share/0.0.1").exists())
+        self.assertTrue((self.d / "share/current/src/agent_notification_manager/cli.py").exists())
+        service._remove_code()
+        self.assertEqual(sorted(x.name for x in (self.d / "share").iterdir()), ["1.0.0", "other"])
+
+    def test_failed_copy_leaves_the_running_service_alone(self):
+        (self.d / ".config/agent-notification-manager").mkdir(parents=True)
+        with mock.patch.object(service.shutil, "copytree", side_effect=OSError("disk full")), \
+                mock.patch.object(service, "_stop") as stop, self.assertRaises(OSError):
+            service.install("UTC")
+        stop.assert_not_called()
+
+    def test_permanent_tool_folders_are_preferred(self):
+        dirs = [self.d / ".bb/app-versions/0.52.1/dist", self.d / "npm/bin", self.d / "cache/agent-sessions/1.12.0/bin"]
+        for x, tool in zip(dirs, ("bb", "bb", "agent-sessions")):
+            x.mkdir(parents=True)
+            (x / tool).write_text("#!/bin/sh\n"), (x / tool).chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": ":".join(map(str, dirs))}):
+            path = service.service_env()["PATH"].split(":")
+        self.assertNotIn(str(dirs[0]), path)
+        self.assertIn(str(dirs[1]), path)
+        self.assertIn(str(dirs[2]), path)       # the only one there is
 
 
 class Units(unittest.TestCase):

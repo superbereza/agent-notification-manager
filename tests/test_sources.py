@@ -40,6 +40,37 @@ class Run(unittest.TestCase):
             self.assertEqual(events, [], code)
             self.assertRegex(err, word)
 
+    def test_text_is_made_safe_for_storage_and_terminals(self):
+        events, err = run_source(sub(r"""print('{"key":"k\\ud83d","text":"a \\ud83d\\u001b[201~\\u0003\\rb\\n\\tc"}')"""), NOW)
+        self.assertEqual(err, "")
+        self.assertEqual((events[0]["key"], events[0]["text"]), ("k\ufffd", "a \ufffd[201~\nb\n\tc"))
+
+    def test_endless_output_is_stopped_early(self):
+        t = time.monotonic()
+        self.assertIn("too much", run_source(sub("", command=["yes"], timeout=20), NOW)[1])
+        self.assertLess(time.monotonic() - t, 5)
+
+    def test_own_python_path_is_not_passed_on(self):
+        with __import__("unittest.mock").mock.patch.dict(os.environ, {"PYTHONPATH": "/x"}):
+            self.assertEqual(run_source(sub("import os;assert 'PYTHONPATH' not in os.environ"), NOW), ([], ""))
+
+    def test_slow_program_start_does_not_block_others(self):
+        import subprocess, threading
+        from unittest import mock
+        real = subprocess.Popen
+        def popen(argv, **kw):
+            if argv == ["slow"]:
+                time.sleep(2)
+                raise OSError("x")
+            return real(argv, **kw)
+        with mock.patch("subprocess.Popen", popen):
+            th = threading.Thread(target=run_source, args=(sub("", command=["slow"]), NOW))
+            th.start(), time.sleep(0.1)
+            t = time.monotonic()
+            run_source(sub("", command=["true"]), NOW)
+            self.assertLess(time.monotonic() - t, 1)
+            th.join()
+
     def test_missing_program_and_folder(self):
         self.assertIn("/no/such", run_source(sub("", command=["/no/such"]), NOW)[1])
         self.assertIn("/no/dir", run_source(sub("", cwd="/no/dir"), NOW)[1])

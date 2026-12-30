@@ -7,13 +7,15 @@ import fcntl
 import logging
 import os
 import queue
+import shutil
 import signal
+import sqlite3
 import threading
 import time
 import uuid
 
 from . import __version__, proc, sources, targets
-from .config import ConfigError, load_config, load_subs, state_dir
+from .config import Config, config_dir, load_config, load_subs, state_dir
 from .engine import Engine
 from .store import Store
 
@@ -48,12 +50,23 @@ def is_running():
 class Service:
     def __init__(self):
         self.store = Store(state_dir() / "state.db")
-        self.engine = Engine(self.store, load_config(), {})
+        self.engine = Engine(self.store, self.first_config(), {})
+        self.store.set_meta("path", os.environ.get("PATH", ""))
         self.done = queue.Queue()       # finished work: callables run by the main loop
+        self.pending = []
         self.busy, self.running, self.stop = set(), set(), False
         self.reload_at = self.purge_at = 0
         self.beat = time.monotonic()
         self.problems = {}
+
+    def first_config(self):
+        """A typo in config.toml must not keep the service down after a reboot."""
+        for base in (None, state_dir() / "last-good"):
+            try:
+                return load_config(base)
+            except Exception as e:
+                log.error("%s", e)
+        return Config()
 
     def shadow(self, line):
         path = state_dir() / "shadow.log"
@@ -63,8 +76,11 @@ class Service:
     def reload(self):
         problems = {}
         try:
-            self.engine.cfg = load_config()
-        except ConfigError as e:
+            cfg = load_config()
+            if cfg != self.engine.cfg or not self.reload_at:
+                self.engine.cfg = cfg
+                self.save_good()
+        except Exception as e:
             problems["config"] = str(e)     # keep the last good settings
         self.engine.subs, bad = load_subs(None, self.engine.cfg)
         problems |= bad
@@ -73,33 +89,53 @@ class Service:
                 log.error("%s", why)
         self.problems = problems
 
-    def work(self, do, then):
-        """do() in a thread, then(result) in the main loop."""
+    def save_good(self):
+        src, dest = config_dir() / "config.toml", state_dir() / "last-good"
+        if src.exists():
+            dest.mkdir(exist_ok=True, mode=0o700)
+            shutil.copyfile(src, dest / "config.toml")
+
+    def work(self, marks, mark, do, then):
+        """do() in a thread, then(result) in the main loop; `mark` stays in `marks` until that is saved."""
         def body():
             try:
                 r = do()
             except Exception as e:
                 log.exception("unexpected error")
                 r = e
-            self.done.put(lambda: then(r))
-        threading.Thread(target=body, daemon=True).start()
+            self.done.put(finish(r))
+
+        def finish(r):
+            def call():
+                try:
+                    then(r)
+                except sqlite3.OperationalError:
+                    raise               # locked or full disk: collect() tries again
+                except Exception as e:
+                    log.exception("could not save a result")
+                    then(RuntimeError(f"internal error: {type(e).__name__}"))
+                marks.discard(mark)
+            return call
+        marks.add(mark)
+        try:
+            threading.Thread(target=body, daemon=True).start()
+        except BaseException:
+            marks.discard(mark)
+            raise
 
     def deliver(self, batch):
         cfg = self.engine.cfg
         # the same for a retry of the same wake-up
         message_id = str(uuid.uuid5(uuid.NAMESPACE_OID, ",".join(f"{r['id']}:{r['rev']}:{r['wakes']}" for r in batch.items)))
         ids = " ".join(r["id"] for r in batch.items)
-        self.busy.add(batch.target)
 
         def then(err):
             err = f"{type(err).__name__}: {err}" if isinstance(err, Exception) else err
             self.engine.finish(batch, not err, err, int(time.time()))
-            self.busy.discard(batch.target)
             log.info("%s %s: %s", "NOT delivered to" if err else "woke", batch.target, ids)
-        self.work(lambda: targets.deliver(batch.target, batch.message, message_id, cfg), then)
+        self.work(self.busy, batch.target, lambda: targets.deliver(batch.target, batch.message, message_id, cfg), then)
 
     def run_source(self, sub, now):
-        self.running.add(sub.name)
         sources.source_started(self.store, sub, now)
 
         def then(r):
@@ -111,8 +147,7 @@ class Service:
             else:
                 sources.ingest(self.store, sub, events, t, self.shadow)
                 sources.source_ok(self.store, sub)
-            self.running.discard(sub.name)
-        self.work(lambda: sources.run_source(sub, now), then)
+        self.work(self.running, sub.name, lambda: sources.run_source(sub, now), then)
 
     def step(self):
         now = int(time.time())
@@ -139,22 +174,35 @@ class Service:
                 proc.kill_all()
                 os._exit(70)
 
+    def collect(self):
+        """Save finished work. A result that can't be saved now stays first in line."""
+        while True:
+            while self.pending:
+                try:
+                    self.pending[0]()
+                except sqlite3.OperationalError:
+                    log.exception("the database is not available, trying again")
+                    return
+                except Exception:
+                    log.exception("a result is dropped")
+                self.pending.pop(0)
+            try:
+                self.pending.append(self.done.get_nowait())
+            except queue.Empty:
+                return
+
     def loop(self):
         threading.Thread(target=self.watchdog, daemon=True).start()
         self.store.set_meta("version", __version__)
-        pending = []
         while not self.stop:
             self.beat = time.monotonic()
             try:
-                while pending:          # a result that could not be saved (disk, lock) is tried again
-                    pending[0]()
-                    pending.pop(0)
+                self.collect()
                 self.step()
             except Exception:
                 log.exception("step failed, trying again")
-                time.sleep(1)
-            try:
-                pending.append(self.done.get(timeout=1))
+            try:                        # a second of rest, or until something is finished
+                self.pending.append(self.done.get(timeout=1))
             except queue.Empty:
                 pass
         proc.kill_all()

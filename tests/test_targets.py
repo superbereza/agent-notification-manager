@@ -152,6 +152,13 @@ class Protocol(unittest.TestCase):
         self.s.redirect = "https://evil.example.com/"
         self.assertIn("302", a2a_send(self.peer, "x", "m"))
 
+    def test_bad_token_file_is_not_quoted(self):
+        for content in ("SECRET1\nsecond", "SECRET1 x", "SECRET1\x00", ""):
+            pathlib.Path(self.peer.token_file).write_text(content)
+            err = a2a_send(self.peer, "x", "m")
+            self.assertIn("token", err)
+            self.assertNotIn("SECRET1", err)
+
     def test_unsupported_and_down(self):
         self.s.card = {"url": self.base, "protocolVersion": "0.3.0"}
         self.assertIn("1.x", a2a_send(self.peer, "x", "m"))

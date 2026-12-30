@@ -122,6 +122,29 @@ class Failures(EngineCase):
         self.assertEqual(len(Engine(self.store, self.cfg, {}).due(SIX + 5, busy=set())), 1)
 
 
+    def test_sleeping_machine_does_not_count_as_a_day_of_failures(self):
+        i = self.store.add(T, "x", SIX, now=NOW)
+        self.tick(SIX, ok=False)
+        self.tick(SIX + 3 * DAY, ok=False)
+        self.assertEqual(self.state(i), "waiting")
+        self.assertEqual(len(self.tick(SIX + 3 * DAY + 2 * MIN)), 1)
+
+    def test_big_pile_is_split_and_promises_go_first(self):
+        for k in range(50):
+            self.store.add(T, "e" * 3000, NOW, now=NOW, kind="once", sub="s")
+        self.store.add(T, "my promise", SIX, now=NOW)
+        first = self.tick(SIX)
+        self.assertIn("my promise", first[0])
+        while self.tick(SIX):
+            pass
+        self.assertTrue(all(len(m) < 30_000 for m in self.sent))
+        self.assertEqual(sum(m.count("from source") for m in self.sent), 50)
+
+    def test_remote_agents_get_items_one_by_one(self):
+        self.store.add("a2a:x", "a", SIX, now=NOW, kind="once"), self.store.add("a2a:x", "b", SIX, now=NOW, kind="once")
+        self.assertEqual([len(b.items) for b in self.engine.due(SIX, busy=set())], [1])
+
+
 class Quiet(EngineCase):
     def test_explicit_time_rings_but_repeats_wait(self):
         i = self.store.add(T, "x", SIX, now=NOW)

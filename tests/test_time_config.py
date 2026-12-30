@@ -70,6 +70,7 @@ class Files(unittest.TestCase):
     def test_config_errors_name_the_problem(self):
         for text, word in (('timezone="Mars/Base"', "timezone"), ('active="9-23"', "active"), ('repeats=-1', "repeats"),
                            ('repeat="5m"', "repeat"), ('nonsense', "config.toml"),
+                           ('[a2a.x]\nurl="https://[bad"', "url"), ('[a2a.x]\nurl="https://h/agents/x"', "json"),
                            ('[a2a.x]\nurl="http://agent.example.com"', "https")):
             (self.d / "config.toml").write_text(text)
             with self.assertRaisesRegex(ConfigError, word, msg=text):

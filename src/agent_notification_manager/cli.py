@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -10,7 +11,7 @@ from .config import ConfigError, check_target, load_config, load_subs, state_dir
 from .daemon import is_running, main as run_service
 from .sources import MAX_TEXT, run_source
 from .store import Store
-from .timeparse import TimeError, fmt, iso, parse_at, parse_duration, span
+from .timeparse import TimeError, clean, fmt, iso, parse_at, parse_duration, span
 
 HELP = """Wakes a coding-agent session when something is due.
 
@@ -39,7 +40,7 @@ def when(a, now, tz):
 
 
 def text_of(words, what="text"):
-    t = " ".join(words).strip()
+    t = clean(" ".join(words)).strip()
     if not t:
         raise Fail(f"{what} is empty")
     if len(t) > MAX_TEXT:
@@ -81,7 +82,7 @@ def closed(store, item_id):
 
 
 def cmd_done(a, store, cfg, now):
-    if store.close_item(a.id, "done", now, " ".join(a.note)):
+    if store.close_item(a.id, "done", now, clean(" ".join(a.note))):
         print(f"{a.id}: done")
     elif (r := store.get(a.id)) and r["state"] == "done":
         print(f"{a.id}: was done already")
@@ -110,7 +111,7 @@ def cmd_quiet(a, store, cfg, now):
     if end <= start:
         raise Fail("the window ends before it starts")
     to = address(a, cfg)
-    i = store.add_quiet(to, start, end, " ".join(a.text), now)
+    i = store.add_quiet(to, start, end, clean(" ".join(a.text)), now)
     print(f"{i}: quiet from {fmt(start, tz)} until {fmt(end, tz)} → {to}")
 
 
@@ -143,7 +144,11 @@ def cmd_status(a, store, cfg, now):
     print(f"service: {'running, version ' + running if up else 'NOT RUNNING'}")
     newest = os.environ.get("NOTIFY_PLUGIN_VERSION") or __version__
     if up and newest != running:
-        print(f"version {newest} is available: run `notify service install` to update")
+        root = os.environ.get("NOTIFY_PLUGIN_ROOT")
+        print(f"version {newest} is available. To update: {root + '/bin/notify' if root else 'notify'} service install")
+    lost = [t for t in ("bb", "agent-sessions") if up and shutil.which(t) and not shutil.which(t, path=store.meta("path"))]
+    if lost:
+        print(f"PROBLEM: the service can't find {', '.join(lost)}; run `notify service install` again from this session")
     print(f"timezone: {tz}" + (f", active hours {cfg.active}" if cfg.active else ""))
     items = store.open_items()
     count = {s: sum(r["state"] == s for r in items) for s in ("waiting", "awaiting", "overdue", "undelivered")}
@@ -171,7 +176,7 @@ def cmd_source(a, store, cfg, now):
     subs, errors = load_subs(None, cfg)
     if a.name not in subs:
         raise Fail(errors.get(a.name) or f"no subscription '{a.name}'")
-    events, err = run_source(subs[a.name], now)
+    events, err = run_source(subs[a.name], now, store.meta("path"))     # what the service has
     if err:
         raise Fail(f"the script failed: {err}")
     for e in events:

@@ -3,7 +3,7 @@ import json
 import os
 
 from . import proc
-from .timeparse import iso
+from .timeparse import clean, iso
 
 MAX_OUTPUT, MAX_TEXT = 1_000_000, 8000
 FIELDS = {"key": str, "text": str, "urgent": bool, "promise": bool}
@@ -22,26 +22,30 @@ def _event(line, n):
         if not isinstance(v, FIELDS[k]):
             raise ValueError(f"line {n}: '{k}' has the wrong type")
     for k in ("key", "text"):
-        if not d.get(k, "").strip():
+        d[k] = clean(d.get(k, ""))
+        if not d[k].strip():
             raise ValueError(f"line {n}: '{k}' is required")
     if len(d["text"]) > MAX_TEXT:
         raise ValueError(f"line {n}: 'text' is longer than {MAX_TEXT}")
     return {"key": d["key"], "text": d["text"].strip(), "urgent": d.get("urgent", False), "promise": d.get("promise", False)}
 
 
-def run_source(sub, now):
+def run_source(sub, now, path=""):
     """→ (events, error). On any error nothing from the output is used."""
     env = {**os.environ, "NOTIFY_NOW": iso(now, sub.timezone), "NOTIFY_SUB": sub.name}
+    env.pop("PYTHONPATH", None)         # ours
+    if path:
+        env["PATH"] = path
     try:
         code, out, err = proc.run(sub.command, sub.timeout, cwd=sub.cwd, env=env, limit=MAX_OUTPUT)
     except OSError as e:
-        return [], str(e)
+        return [], clean(e)
     if code is None:
         return [], f"did not finish in {sub.timeout}s"
-    if code != 0:
-        return [], f"exit code {code}: {err.strip()[-300:]}"
     if len(out) > MAX_OUTPUT:
         return [], "too much output"
+    if code != 0:
+        return [], clean(f"exit code {code}: {err.strip()[-300:]}")
     try:
         return [_event(line, n) for n, line in enumerate(out.splitlines(), 1) if line.strip()], ""
     except ValueError as e:

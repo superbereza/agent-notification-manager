@@ -2,6 +2,7 @@
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from . import __version__
 from .config import APP, _zone, config_dir, load_config, state_dir
 
 LABEL = "io.github.superbereza." + APP
+VERSION = re.compile(r"\d+\.\d+")
 TOOLS = ("bb", "agent-sessions", "herdr", "tmux")
 
 
@@ -30,7 +32,11 @@ def unit_path():
 
 def service_env():
     """A service gets almost no PATH, and the delivery tools live in the user's own folders."""
-    dirs = [os.path.dirname(p) for t in TOOLS if (p := shutil.which(t))]
+    dirs = []
+    for tool in TOOLS:
+        found = [d for d in os.environ.get("PATH", "").split(":") if d.startswith("/") and shutil.which(tool, path=d)]
+        # a folder with a version in its name disappears with the next update; take it only if there is no other
+        dirs += [d for d in found if not VERSION.search(d)] or found[:1]
     home = str(pathlib.Path.home())
     dirs += [f"{home}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     env = {"PATH": ":".join(dict.fromkeys(dirs)), "PYTHONPATH": str(share_dir() / "current/src")}
@@ -39,7 +45,9 @@ def service_env():
 
 
 def command():
-    return [sys.executable, "-P", "-m", "agent_notification_manager", "service", "run"]
+    # not a project's virtualenv, which may be deleted
+    python = sys.executable if sys.prefix == sys.base_prefix else getattr(sys, "_base_executable", sys.executable)
+    return [python, "-P", "-m", "agent_notification_manager", "service", "run"]
 
 
 def systemd_unit():
@@ -104,24 +112,51 @@ def _start():
         _sh("systemctl", "--user", "restart", f"{APP}.service")
 
 
-def _copy_code():
-    src, share = pathlib.Path(__file__).resolve().parents[2], share_dir()
-    dest, tmp = share / __version__, share / ".new"
-    if src != dest.resolve():
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
-        shutil.copytree(src / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(src / "bin", tmp / "bin")
-        shutil.copy(src / "VERSION", tmp / "VERSION")
+def _source_root():
+    return pathlib.Path(__file__).resolve().parents[2]
+
+
+def _own_versions():
+    share = share_dir()
+    return [d for d in (share.iterdir() if share.is_dir() else ()) if not d.is_symlink() and re.fullmatch(r"\d+\.\d+\.\d+", d.name)
+            and (d / "src/agent_notification_manager").is_dir()]
+
+
+def _stage():
+    """Copy the code next to the running one. → the copy, or None when this already is the installed one."""
+    src, tmp = _source_root(), share_dir() / ".new"
+    if src == (share_dir() / __version__).resolve():
+        return None
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    shutil.copytree(src / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(src / "bin", tmp / "bin")
+    shutil.copy(src / "VERSION", tmp / "VERSION")
+    return tmp
+
+
+def _switch(tmp):
+    share, dest = share_dir(), share_dir() / __version__
+    if tmp:
         shutil.rmtree(dest, ignore_errors=True)
         tmp.rename(dest)
     link = share / ".current"
     link.unlink(missing_ok=True)
     link.symlink_to(dest.name)
     link.replace(share / "current")
-    for old in share.iterdir():
-        if old.is_dir() and not old.is_symlink() and old != dest:
+    for old in _own_versions():
+        if old != dest:
             shutil.rmtree(old, ignore_errors=True)
+
+
+def _remove_code():
+    for d in _own_versions():
+        shutil.rmtree(d, ignore_errors=True)
+    (share_dir() / "current").unlink(missing_ok=True)
+    try:
+        share_dir().rmdir()             # only if nothing else is there
+    except OSError:
+        pass
 
 
 def _link_command():
@@ -154,8 +189,9 @@ def install(timezone):
     from .daemon import is_running
     _config(timezone)
     state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    new = _stage()                      # anything that can fail for lack of space fails before the old one is stopped
     _stop()
-    _copy_code()
+    _switch(new)
     path = unit_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(launchd_plist() if sys.platform == "darwin" else systemd_unit())
@@ -168,7 +204,10 @@ def install(timezone):
     else:
         logs = f"see {state_dir() / 'service.log'}" if sys.platform == "darwin" else f"see: journalctl --user -u {APP}"
         raise ServiceError(f"installed, but the service did not start; {logs}")
-    print(f"the notify service {__version__} is running and starts with the machine")
+    print(f"the notify service {__version__} is running and starts "
+          + ("when you log in" if sys.platform == "darwin" else "with the machine"))
+    if not new:
+        print("note: this was the already installed copy. To update, run bin/notify of the new version: see `notify status`")
     if sys.platform != "darwin":
         user = os.environ.get("USER") or str(os.getuid())
         if "yes" not in _sh("loginctl", "show-user", user, "-p", "Linger", check=False).stdout:
@@ -186,6 +225,6 @@ def uninstall():
     link = pathlib.Path.home() / ".local/bin/notify"
     if link.is_symlink() and os.readlink(link) == str(share_dir() / "current/bin/notify"):
         link.unlink()
-    shutil.rmtree(share_dir(), ignore_errors=True)
+    _remove_code()
     print(f"the notify service is removed; promises and settings stay in {state_dir()} and {config_dir()}")
     return 0

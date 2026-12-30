@@ -36,7 +36,8 @@ git clone https://github.com/superbereza/agent-notification-manager
 agent-notification-manager/bin/notify service install --timezone Europe/Berlin
 ```
 
-Linux (systemd) or macOS (launchd), Python 3.11+, no other packages. Update: pull and run the same command again.
+Linux (systemd) or macOS (launchd), Python 3.11+, no other packages. Update: pull and run the same command
+from the new copy (`notify status` shows its path).
 Remove: `notify service uninstall`; promises and settings stay.
 
 Usage: [the skill](skills/agent-notification-manager/SKILL.md), or `notify --help`.
@@ -52,7 +53,7 @@ repeat_every = "15m"
 repeats = 3
 
 [a2a.helper]                # notify add --to a2a:helper …
-url = "https://agent.example.com"
+url = "https://agent.example.com"         # or the full address of its card, ….json
 token_file = "~/.secrets/helper-token"   # sent as a Bearer token, only to this host
 context = "my-conversation"              # optional A2A contextId
 ```

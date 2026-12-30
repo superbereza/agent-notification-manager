@@ -82,5 +82,5 @@ Once per machine, **after asking the user**: it is a background service that sta
 notify service install --timezone Europe/Berlin    # the user's timezone, not the server's
 ```
 
-systemd user service on Linux, LaunchAgent on macOS; Python 3.11+. After a plugin update run `notify service install` again
-(`notify status` says when). `notify service uninstall` keeps the data.
+systemd user service on Linux, LaunchAgent on macOS; Python 3.11+. After a plugin update the service keeps
+its old version until you run the command that `notify status` prints: `<new plugin folder>/bin/notify service install`. `notify service uninstall` keeps the data.

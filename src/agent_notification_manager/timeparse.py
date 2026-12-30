@@ -9,6 +9,12 @@ MAX_DURATION = 3660 * 86400
 HOURS = re.compile(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)")
 
 
+def clean(text):
+    """Text from outside, safe to store and to type into a terminal: no control characters, no broken unicode."""
+    text = re.sub(r"\r\n?", "\n", str(text)).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return re.sub(r"[^\n\t\x20-\x7e\xa0-\U0010ffff]", "", text)
+
+
 class TimeError(ValueError):
     pass
 
